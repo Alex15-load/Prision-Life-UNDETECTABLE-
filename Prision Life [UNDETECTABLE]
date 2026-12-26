@@ -1,0 +1,1293 @@
+-- Made By Hacking Everything
+-- bench: noclip + sticky aimbot + silent aim + ESP UI (executor client script)
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local LP = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+local genv = (typeof(getgenv) == "function" and getgenv()) or _G
+if genv.__benchCleanup then
+    pcall(genv.__benchCleanup)
+end
+
+local state = {
+    noclip = false,
+    aimbot = false,
+    sticky = true,
+    silent = false,
+    esp = false,
+    invisible = false,
+    walkspeed = 16,
+    fov = 150,
+}
+
+local FOV_MIN = 20
+local FOV_MAX = 400
+
+local stickyTarget = nil
+local circle = nil
+local espLayer = nil
+local gui = nil
+local conns = {}
+
+local function track(conn)
+    table.insert(conns, conn)
+    return conn
+end
+
+-- ===== noclip =====
+local noclipActive = false
+local noclipParts = setmetatable({}, { __mode = "k" })
+local noclipConns = {}
+local noclipCharConn = nil
+local noclipAddedConn = nil
+
+local function restoreNoclipParts()
+    for part, rec in pairs(noclipParts) do
+        for _, c in ipairs(rec.conns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        if part and part.Parent then
+            pcall(function()
+                part.CanCollide = rec.collide
+                part.CanTouch = rec.touch
+            end)
+        end
+    end
+    table.clear(noclipParts)
+end
+
+local function disablePart(part)
+    if not part:IsA("BasePart") then return end
+    local rec = noclipParts[part]
+    if not rec then
+        rec = {
+            collide = part.CanCollide,
+            touch = part.CanTouch,
+            conns = {},
+        }
+        noclipParts[part] = rec
+        local c1 = part:GetPropertyChangedSignal("CanCollide"):Connect(function()
+            if noclipActive and part.CanCollide then
+                part.CanCollide = false
+            end
+        end)
+        local c2 = part:GetPropertyChangedSignal("CanTouch"):Connect(function()
+            if noclipActive and part.CanTouch then
+                part.CanTouch = false
+            end
+        end)
+        rec.conns[1] = c1
+        rec.conns[2] = c2
+    end
+    if part.CanCollide then
+        part.CanCollide = false
+    end
+    if part.CanTouch then
+        part.CanTouch = false
+    end
+end
+
+local function noclipStep()
+    if not noclipActive then return end
+    local char = LP.Character
+    if not char then return end
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("BasePart") then
+            disablePart(d)
+        end
+    end
+end
+
+local function attachNoclip(char)
+    if not char or not noclipActive then return end
+    if noclipAddedConn then
+        noclipAddedConn:Disconnect()
+        noclipAddedConn = nil
+    end
+    noclipAddedConn = char.DescendantAdded:Connect(function(d)
+        if noclipActive and d:IsA("BasePart") then
+            disablePart(d)
+        end
+    end)
+    noclipStep()
+end
+
+local function disconnectNoclipConns()
+    for _, c in ipairs(noclipConns) do
+        pcall(function()
+            c:Disconnect()
+        end)
+    end
+    table.clear(noclipConns)
+    if noclipCharConn then
+        noclipCharConn:Disconnect()
+        noclipCharConn = nil
+    end
+    if noclipAddedConn then
+        noclipAddedConn:Disconnect()
+        noclipAddedConn = nil
+    end
+end
+
+local function setNoclip(on)
+    state.noclip = on
+    if on then
+        if noclipActive then return end
+        noclipActive = true
+        attachNoclip(LP.Character)
+        noclipCharConn = LP.CharacterAdded:Connect(function(newChar)
+            if not noclipActive then return end
+            restoreNoclipParts()
+            attachNoclip(newChar)
+        end)
+        local preSim = RunService.PreSimulation or RunService.Stepped
+        table.insert(noclipConns, preSim:Connect(noclipStep))
+        table.insert(noclipConns, RunService.RenderStepped:Connect(noclipStep))
+    else
+        if not noclipActive then
+            restoreNoclipParts()
+            return
+        end
+        noclipActive = false
+        disconnectNoclipConns()
+        restoreNoclipParts()
+    end
+end
+
+-- ===== invisible =====
+local invisibleActive = false
+local invisRecords = setmetatable({}, { __mode = "k" })
+local invisConns = {}
+local invisCharConn = nil
+local invisAddedConn = nil
+
+local function restoreInvis()
+    for inst, rec in pairs(invisRecords) do
+        for _, c in ipairs(rec.conns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        if inst and inst.Parent then
+            pcall(function()
+                inst.Transparency = rec.transparency
+                if rec.kind == "part" then
+                    inst.LocalTransparencyModifier = rec.ltm
+                end
+            end)
+        end
+    end
+    table.clear(invisRecords)
+end
+
+local function hideForOthers(inst)
+    if inst:IsA("BasePart") then
+        local rec = invisRecords[inst]
+        if not rec then
+            rec = {
+                kind = "part",
+                transparency = inst.Transparency,
+                ltm = inst.LocalTransparencyModifier,
+                conns = {},
+            }
+            invisRecords[inst] = rec
+            rec.conns[1] = inst:GetPropertyChangedSignal("Transparency"):Connect(function()
+                if invisibleActive and inst.Transparency < 1 then
+                    inst.Transparency = 1
+                end
+            end)
+            rec.conns[2] = inst:GetPropertyChangedSignal("LocalTransparencyModifier"):Connect(function()
+                if invisibleActive and inst.LocalTransparencyModifier < 1 then
+                    inst.LocalTransparencyModifier = 1
+                end
+            end)
+        end
+        if inst.Transparency < 1 then
+            inst.Transparency = 1
+        end
+        if inst.LocalTransparencyModifier < 1 then
+            inst.LocalTransparencyModifier = 1
+        end
+    elseif inst:IsA("Decal") then
+        local rec = invisRecords[inst]
+        if not rec then
+            rec = {
+                kind = "decal",
+                transparency = inst.Transparency,
+                conns = {},
+            }
+            invisRecords[inst] = rec
+            rec.conns[1] = inst:GetPropertyChangedSignal("Transparency"):Connect(function()
+                if invisibleActive and inst.Transparency < 1 then
+                    inst.Transparency = 1
+                end
+            end)
+        end
+        if inst.Transparency < 1 then
+            inst.Transparency = 1
+        end
+    end
+end
+
+local function invisStep()
+    if not invisibleActive then return end
+    local char = LP.Character
+    if not char then return end
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("BasePart") or d:IsA("Decal") then
+            hideForOthers(d)
+        end
+    end
+end
+
+local function attachInvis(char)
+    if not char or not invisibleActive then return end
+    if invisAddedConn then
+        invisAddedConn:Disconnect()
+        invisAddedConn = nil
+    end
+    invisAddedConn = char.DescendantAdded:Connect(function(d)
+        if invisibleActive and (d:IsA("BasePart") or d:IsA("Decal")) then
+            hideForOthers(d)
+        end
+    end)
+    invisStep()
+end
+
+local function disconnectInvisConns()
+    for _, c in ipairs(invisConns) do
+        pcall(function()
+            c:Disconnect()
+        end)
+    end
+    table.clear(invisConns)
+    if invisCharConn then
+        invisCharConn:Disconnect()
+        invisCharConn = nil
+    end
+    if invisAddedConn then
+        invisAddedConn:Disconnect()
+        invisAddedConn = nil
+    end
+end
+
+local function setInvisible(on)
+    state.invisible = on
+    if on then
+        if invisibleActive then return end
+        invisibleActive = true
+        attachInvis(LP.Character)
+        invisCharConn = LP.CharacterAdded:Connect(function(newChar)
+            if not invisibleActive then return end
+            restoreInvis()
+            attachInvis(newChar)
+        end)
+        local preSim = RunService.PreSimulation or RunService.Stepped
+        table.insert(invisConns, preSim:Connect(invisStep))
+        table.insert(invisConns, RunService.RenderStepped:Connect(invisStep))
+    else
+        if not invisibleActive then
+            restoreInvis()
+            return
+        end
+        invisibleActive = false
+        disconnectInvisConns()
+        restoreInvis()
+    end
+end
+
+-- ===== aimbot =====
+local function getTarget(plr)
+    if plr == LP then return nil end
+    if plr.Team and LP.Team and plr.Team == LP.Team then return nil end
+    local char = plr.Character
+    if not char then return nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return nil end
+    local part = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+    if not part then return nil end
+    local screen, onScreen = Camera:WorldToViewportPoint(part.Position)
+    if not onScreen or screen.Z <= 0 then return nil end
+    local center = Camera.ViewportSize * 0.5
+    local dist = (Vector2.new(screen.X, screen.Y) - center).Magnitude
+    if dist > state.fov then return nil end
+    return part, dist
+end
+
+local function findTarget()
+    if stickyTarget then
+        local part = getTarget(stickyTarget)
+        if part then
+            return stickyTarget, part
+        end
+        stickyTarget = nil
+    end
+    local bestPlr, bestPart, bestDist = nil, nil, math.huge
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local part, dist = getTarget(plr)
+        if part and dist < bestDist then
+            bestPlr, bestPart, bestDist = plr, part, dist
+        end
+    end
+    if bestPlr and state.sticky then
+        stickyTarget = bestPlr
+    end
+    return bestPlr, bestPart
+end
+
+local AIM_STEP = "BenchAimbotStep"
+
+local function aimStep()
+    Camera = workspace.CurrentCamera or Camera
+    if not state.aimbot then return end
+    local _, part = findTarget()
+    if not part then return end
+    local camPos = Camera.CFrame.Position
+    local worldPos = part.Position
+    if (worldPos - camPos).Magnitude < 0.05 then return end
+    Camera.CFrame = CFrame.lookAt(camPos, worldPos)
+end
+-- ===== UI =====
+local function getGuiParent()
+    local candidates = {}
+    if typeof(gethui) == "function" then
+        table.insert(candidates, gethui)
+    end
+    table.insert(candidates, function()
+        return game:GetService("CoreGui")
+    end)
+    table.insert(candidates, function()
+        return LP:WaitForChild("PlayerGui")
+    end)
+    for _, fn in ipairs(candidates) do
+        local ok, res = pcall(fn)
+        if ok and res then
+            local probe = Instance.new("ScreenGui")
+            local ok2 = pcall(function()
+                probe.Parent = res
+            end)
+            probe:Destroy()
+            if ok2 then
+                return res
+            end
+        end
+    end
+    return LP:WaitForChild("PlayerGui")
+end
+
+local function create(class, props)
+    local inst = Instance.new(class)
+    local parent = props.Parent
+    for k, v in pairs(props) do
+        if k ~= "Parent" then
+            inst[k] = v
+        end
+    end
+    if parent then
+        inst.Parent = parent
+    end
+    return inst
+end
+
+local C = {
+    bg = Color3.fromRGB(16, 16, 19),
+    bar = Color3.fromRGB(23, 23, 27),
+    stroke = Color3.fromRGB(54, 54, 62),
+    btn = Color3.fromRGB(27, 27, 32),
+    btnHover = Color3.fromRGB(35, 35, 41),
+    text = Color3.fromRGB(236, 236, 242),
+    muted = Color3.fromRGB(140, 140, 152),
+    on = Color3.fromRGB(0, 204, 132),
+    off = Color3.fromRGB(96, 96, 108),
+    onBg = Color3.fromRGB(20, 44, 36),
+}
+
+gui = Instance.new("ScreenGui")
+gui.Name = "PrisionLifeUI"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999999
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = getGuiParent()
+
+espLayer = create("Frame", {
+    Name = "EspLayer",
+    Parent = gui,
+    Position = UDim2.fromOffset(0, 0),
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ClipsDescendants = false,
+    ZIndex = 1,
+})
+
+circle = create("Frame", {
+    Name = "FovCircle",
+    Parent = gui,
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(state.fov * 2, state.fov * 2),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Visible = false,
+    ZIndex = 0,
+})
+create("UICorner", { Parent = circle, CornerRadius = UDim.new(1, 0) })
+create("UIStroke", { Parent = circle, Color = C.on, Transparency = 0.55, Thickness = 1.5 })
+
+local main = create("Frame", {
+    Name = "Main",
+    Parent = gui,
+    Position = UDim2.fromOffset(24, 24),
+    Size = UDim2.fromOffset(270, 452),
+    BackgroundColor3 = C.bg,
+    BorderSizePixel = 0,
+    ZIndex = 10,
+})
+create("UICorner", { Parent = main, CornerRadius = UDim.new(0, 12) })
+create("UIStroke", { Parent = main, Color = C.stroke, Transparency = 0.2, Thickness = 1 })
+
+local bar = create("Frame", {
+    Name = "TitleBar",
+    Parent = main,
+    Position = UDim2.fromOffset(0, 0),
+    Size = UDim2.new(1, 0, 0, 36),
+    BackgroundColor3 = C.bar,
+    BorderSizePixel = 0,
+})
+create("UICorner", { Parent = bar, CornerRadius = UDim.new(0, 12) })
+
+local titleLabel = create("TextLabel", {
+    Parent = bar,
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(14, 0),
+    Size = UDim2.new(1, -38, 1, 0),
+    Text = "Prision Life [UNDETECTABLE]",
+    Font = Enum.Font.GothamBold,
+    TextSize = 12,
+    TextColor3 = C.text,
+    TextXAlignment = Enum.TextXAlignment.Left,
+})
+
+local dot = create("Frame", {
+    Parent = bar,
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, -14, 0.5, 0),
+    Size = UDim2.fromOffset(8, 8),
+    BackgroundColor3 = C.on,
+    BorderSizePixel = 0,
+})
+create("UICorner", { Parent = dot, CornerRadius = UDim.new(1, 0) })
+
+local dragging = false
+local dragStart = nil
+local startPos = nil
+
+local function beginDrag(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = main.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end
+
+bar.InputBegan:Connect(beginDrag)
+titleLabel.InputBegan:Connect(beginDrag)
+dot.InputBegan:Connect(beginDrag)
+
+track(UserInputService.InputChanged:Connect(function(input)
+    if not dragging then return end
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        local delta = input.Position - dragStart
+        main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end))
+
+local content = create("Frame", {
+    Parent = main,
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(12, 46),
+    Size = UDim2.new(1, -24, 0, 0),
+    AutomaticSize = Enum.AutomaticSize.Y,
+})
+create("UIListLayout", {
+    Parent = content,
+    FillDirection = Enum.FillDirection.Vertical,
+    SortOrder = Enum.SortOrder.LayoutOrder,
+    Padding = UDim.new(0, 8),
+})
+
+local function makeToggle(order, text, initial, onChanged)
+    local btn = create("TextButton", {
+        Parent = content,
+        LayoutOrder = order,
+        Size = UDim2.new(1, 0, 0, 36),
+        BackgroundColor3 = C.btn,
+        BorderSizePixel = 0,
+        AutoButtonColor = false,
+        Text = "",
+    })
+    create("UICorner", { Parent = btn, CornerRadius = UDim.new(0, 8) })
+    local stroke = create("UIStroke", { Parent = btn, Color = C.stroke, Transparency = 0.35, Thickness = 1 })
+    create("TextLabel", {
+        Parent = btn,
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(12, 0),
+        Size = UDim2.new(0.6, 0, 1, 0),
+        Text = text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextColor3 = C.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    })
+    local status = create("TextLabel", {
+        Parent = btn,
+        BackgroundTransparency = 1,
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -12, 0.5, 0),
+        Size = UDim2.fromOffset(64, 22),
+        Text = "OFF",
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = C.off,
+        TextXAlignment = Enum.TextXAlignment.Right,
+    })
+    local active = false
+    local function render()
+        status.Text = active and "ON" or "OFF"
+        status.TextColor3 = active and C.on or C.off
+        btn.BackgroundColor3 = active and C.onBg or C.btn
+        stroke.Color = active and C.on or C.stroke
+    end
+    local function set(on)
+        active = on
+        render()
+        onChanged(on)
+    end
+    btn.MouseEnter:Connect(function()
+        if not active then btn.BackgroundColor3 = C.btnHover end
+    end)
+    btn.MouseLeave:Connect(function()
+        if not active then btn.BackgroundColor3 = C.btn end
+    end)
+    btn.MouseButton1Click:Connect(function()
+        set(not active)
+    end)
+    set(initial)
+end
+
+-- ===== ESP =====
+local ESP_STEP = "BenchEspStep"
+local espEntries = {}
+local ESP_CORNERS = {
+    { -1, -1, -1 }, { -1, -1, 1 }, { -1, 1, -1 }, { -1, 1, 1 },
+    { 1, -1, -1 }, { 1, -1, 1 }, { 1, 1, -1 }, { 1, 1, 1 },
+}
+
+local function hideEspEntry(e)
+    e.box.Visible = false
+    e.hpBack.Visible = false
+    e.name.Visible = false
+    e.tracer.Visible = false
+end
+
+local function destroyEspEntry(plr)
+    local e = espEntries[plr]
+    if not e then return end
+    espEntries[plr] = nil
+    for _, obj in ipairs({ e.box, e.hpBack, e.name, e.tracer }) do
+        pcall(function()
+            obj:Destroy()
+        end)
+    end
+end
+
+local function clearEsp()
+    local keys = {}
+    for plr in pairs(espEntries) do
+        table.insert(keys, plr)
+    end
+    for _, plr in ipairs(keys) do
+        destroyEspEntry(plr)
+    end
+end
+
+local function getEspEntry(plr)
+    local e = espEntries[plr]
+    if e then return e end
+
+    local box = create("Frame", {
+        Parent = espLayer,
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Visible = false,
+        ZIndex = 3,
+    })
+    local boxStroke = create("UIStroke", {
+        Parent = box,
+        Color = Color3.fromRGB(255, 90, 90),
+        Thickness = 1.5,
+        Transparency = 0.05,
+    })
+
+    local hpBack = create("Frame", {
+        Parent = espLayer,
+        BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+        BackgroundTransparency = 0.35,
+        BorderSizePixel = 0,
+        Visible = false,
+        ZIndex = 3,
+    })
+    local hpFill = create("Frame", {
+        Parent = hpBack,
+        BackgroundColor3 = Color3.fromRGB(70, 230, 120),
+        BorderSizePixel = 0,
+        AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 0, 1, 0),
+        Size = UDim2.new(1, 0, 1, 0),
+        ZIndex = 4,
+    })
+
+    local name = create("TextLabel", {
+        Parent = espLayer,
+        BackgroundTransparency = 1,
+        Visible = false,
+        ZIndex = 4,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = Color3.fromRGB(255, 255, 255),
+        TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+        TextStrokeTransparency = 0.35,
+        TextXAlignment = Enum.TextXAlignment.Center,
+        TextYAlignment = Enum.TextYAlignment.Bottom,
+        Size = UDim2.fromOffset(220, 16),
+        AnchorPoint = Vector2.new(0.5, 1),
+    })
+
+    local tracer = create("Frame", {
+        Parent = espLayer,
+        BackgroundColor3 = Color3.fromRGB(255, 90, 90),
+        BackgroundTransparency = 0.35,
+        BorderSizePixel = 0,
+        Visible = false,
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        ZIndex = 2,
+    })
+
+    e = {
+        box = box,
+        stroke = boxStroke,
+        hpBack = hpBack,
+        hpFill = hpFill,
+        name = name,
+        tracer = tracer,
+    }
+    espEntries[plr] = e
+    return e
+end
+
+local function updateEspForPlayer(plr, viewport)
+    local e = espEntries[plr]
+    local char = plr.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char or not hum or hum.Health <= 0 then
+        if e then hideEspEntry(e) end
+        return
+    end
+
+    local cf, size = char:GetBoundingBox()
+    if size.X <= 0 or size.Y <= 0 or size.Z <= 0 then
+        if e then hideEspEntry(e) end
+        return
+    end
+
+    local hx, hy, hz = size.X * 0.5, size.Y * 0.5, size.Z * 0.5
+    local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+    for i = 1, 8 do
+        local s = ESP_CORNERS[i]
+        local pos = Camera:WorldToViewportPoint(cf * Vector3.new(s[1] * hx, s[2] * hy, s[3] * hz))
+        if pos.Z <= 0 then
+            if e then hideEspEntry(e) end
+            return
+        end
+        if pos.X < minX then minX = pos.X end
+        if pos.X > maxX then maxX = pos.X end
+        if pos.Y < minY then minY = pos.Y end
+        if pos.Y > maxY then maxY = pos.Y end
+    end
+
+    if maxX < 0 or minX > viewport.X or maxY < 0 or minY > viewport.Y then
+        if e then hideEspEntry(e) end
+        return
+    end
+
+    local w = math.max(maxX - minX, 1)
+    local h = math.max(maxY - minY, 1)
+    if not e then
+        e = getEspEntry(plr)
+    end
+
+    local color = Color3.fromRGB(255, 90, 90)
+    if plr.Team then
+        color = plr.TeamColor.Color
+    end
+
+    e.box.Position = UDim2.fromOffset(minX, minY)
+    e.box.Size = UDim2.fromOffset(w, h)
+    e.box.Visible = true
+    e.stroke.Color = color
+
+    local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+    e.hpBack.Position = UDim2.fromOffset(minX - 7, minY)
+    e.hpBack.Size = UDim2.fromOffset(4, h)
+    e.hpBack.Visible = true
+    e.hpFill.BackgroundColor3 = Color3.fromRGB(255, 70, 70):Lerp(Color3.fromRGB(70, 230, 120), pct)
+    e.hpFill.Size = UDim2.new(1, 0, pct, 0)
+
+    local dist = (Camera.CFrame.Position - cf.Position).Magnitude
+    e.name.Text = string.format("%s  [%dm]", plr.DisplayName, math.floor(dist + 0.5))
+    e.name.Position = UDim2.new(0, minX + w * 0.5, 0, minY - 3)
+    e.name.Visible = true
+
+    local fromX, fromY = viewport.X * 0.5, viewport.Y
+    local toX, toY = minX + w * 0.5, maxY
+    local dx, dy = toX - fromX, toY - fromY
+    e.tracer.Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy), 1)
+    e.tracer.Position = UDim2.fromOffset((fromX + toX) * 0.5, (fromY + toY) * 0.5)
+    e.tracer.Rotation = math.deg(math.atan2(dy, dx))
+    e.tracer.BackgroundColor3 = color
+    e.tracer.Visible = true
+end
+
+local function espStep()
+    Camera = workspace.CurrentCamera or Camera
+    if not state.esp then return end
+    local viewport = Camera.ViewportSize
+    local alive = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP then
+            alive[plr] = true
+            updateEspForPlayer(plr, viewport)
+        end
+    end
+    local stale = {}
+    for plr in pairs(espEntries) do
+        if not alive[plr] then
+            table.insert(stale, plr)
+        end
+    end
+    for _, plr in ipairs(stale) do
+        destroyEspEntry(plr)
+    end
+end
+
+local function setEsp(on)
+    state.esp = on
+    espLayer.Visible = on
+    if not on then
+        clearEsp()
+    end
+end
+
+-- ===== silent aim =====
+local Mouse = LP:GetMouse()
+local indexHooked = false
+local namecallHooked = false
+local oldIndexHook = nil
+local oldNamecallHook = nil
+
+local function wrapHook(fn)
+    if typeof(newcclosure) == "function" then
+        local ok, wrapped = pcall(newcclosure, fn)
+        if ok and typeof(wrapped) == "function" then
+            return wrapped
+        end
+    end
+    return fn
+end
+
+local function isEnemy(plr)
+    if plr == LP then return false end
+    local myTeam = LP.Team
+    if myTeam == nil then return true end
+    return plr.Team ~= nil and plr.Team ~= myTeam
+end
+
+local function getSilentTargetPart()
+    local bestPart, bestDist = nil, math.huge
+    local center = Camera.ViewportSize * 0.5
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if isEnemy(plr) then
+            local char = plr.Character
+            if char then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health > 0 then
+                    local part = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+                    if part then
+                        local screen, onScreen = Camera:WorldToViewportPoint(part.Position)
+                        if onScreen and screen.Z > 0 then
+                            local dist = (Vector2.new(screen.X, screen.Y) - center).Magnitude
+                            if dist <= state.fov and dist < bestDist then
+                                bestPart, bestDist = part, dist
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestPart
+end
+
+local function redirectShot(origin, direction)
+    if not state.silent then return nil end
+    if typeof(origin) ~= "Vector3" or typeof(direction) ~= "Vector3" then return nil end
+    local dirLen = direction.Magnitude
+    if dirLen < 25 then return nil end
+    local char = LP.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return nil end
+    if (origin - root.Position).Magnitude > 50 then return nil end
+    if direction.Unit:Dot(Camera.CFrame.LookVector) < 0.5 then return nil end
+    local part = getSilentTargetPart()
+    if not part then return nil end
+    local delta = part.Position - origin
+    local dist = delta.Magnitude
+    if dist < 0.5 then return nil end
+    return delta.Unit * math.max(dirLen, dist + 5)
+end
+
+local function installSilentHooks()
+    if typeof(hookmetamethod) ~= "function" or typeof(getnamecallmethod) ~= "function" then
+        return
+    end
+
+    if not indexHooked then
+        local ok, res = pcall(function()
+            return hookmetamethod(game, "__index", wrapHook(function(self, key)
+                if state.silent and self == Mouse then
+                    if key == "Hit" then
+                        local part = getSilentTargetPart()
+                        if part then
+                            return CFrame.lookAt(Camera.CFrame.Position, part.Position)
+                        end
+                    elseif key == "Target" then
+                        local part = getSilentTargetPart()
+                        if part then
+                            return part
+                        end
+                    elseif key == "UnitRay" then
+                        local part = getSilentTargetPart()
+                        if part then
+                            local origin = Camera.CFrame.Position
+                            local delta = part.Position - origin
+                            if delta.Magnitude > 0.01 then
+                                return Ray.new(origin, delta.Unit)
+                            end
+                        end
+                    end
+                end
+                return oldIndexHook(self, key)
+            end))
+        end)
+        if ok and typeof(res) == "function" then
+            oldIndexHook = res
+            indexHooked = true
+        end
+    end
+
+    if not namecallHooked then
+        local ok, res = pcall(function()
+            return hookmetamethod(game, "__namecall", wrapHook(function(self, ...)
+                if state.silent and self == workspace then
+                    local method = getnamecallmethod()
+                    if method == "Raycast" or method == "Spherecast" or method == "Blockcast" or method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
+                        local args = table.pack(...)
+                        local newDir = nil
+                        if method == "Raycast" then
+                            newDir = redirectShot(args[1], args[2])
+                            if newDir then
+                                args[2] = newDir
+                            end
+                        elseif method == "Spherecast" or method == "Blockcast" then
+                            newDir = redirectShot(args[1], args[3])
+                            if newDir then
+                                args[3] = newDir
+                            end
+                        else
+                            local ray = args[1]
+                            if typeof(ray) == "Ray" then
+                                newDir = redirectShot(ray.Origin, ray.Direction)
+                                if newDir then
+                                    args[1] = Ray.new(ray.Origin, newDir)
+                                end
+                            end
+                        end
+                        if newDir then
+                            return oldNamecallHook(self, table.unpack(args, 1, args.n))
+                        end
+                    end
+                end
+                return oldNamecallHook(self, ...)
+            end))
+        end)
+        if ok and typeof(res) == "function" then
+            oldNamecallHook = res
+            namecallHooked = true
+        end
+    end
+end
+
+local function uninstallSilentHooks()
+    if indexHooked and oldIndexHook then
+        pcall(function()
+            hookmetamethod(game, "__index", oldIndexHook)
+        end)
+        indexHooked = false
+        oldIndexHook = nil
+    end
+    if namecallHooked and oldNamecallHook then
+        pcall(function()
+            hookmetamethod(game, "__namecall", oldNamecallHook)
+        end)
+        namecallHooked = false
+        oldNamecallHook = nil
+    end
+end
+
+local function setSilent(on)
+    if on then
+        state.silent = false
+        installSilentHooks()
+        state.silent = true
+    else
+        state.silent = false
+        uninstallSilentHooks()
+    end
+end
+
+makeToggle(1, "NOCLIP", false, function(on)
+    setNoclip(on)
+end)
+
+makeToggle(2, "AIMBOT", false, function(on)
+    state.aimbot = on
+    circle.Visible = state.aimbot or state.silent
+    if not on then
+        stickyTarget = nil
+    end
+end)
+
+makeToggle(3, "STICKY TARGET", true, function(on)
+    state.sticky = on
+    if not on then
+        stickyTarget = nil
+    end
+end)
+
+makeToggle(4, "SILENT AIM", false, function(on)
+    setSilent(on)
+    circle.Visible = state.aimbot or state.silent
+end)
+
+makeToggle(5, "ESP", false, function(on)
+    setEsp(on)
+end)
+
+makeToggle(6, "INVISIBLE", false, function(on)
+    setInvisible(on)
+end)
+
+-- ===== walkspeed =====
+local WS_MIN = 16
+local WS_MAX = 300
+local walkSpeedTouched = false
+
+local wsRow = create("Frame", {
+    Parent = content,
+    LayoutOrder = 7,
+    Size = UDim2.new(1, 0, 0, 46),
+    BackgroundTransparency = 1,
+})
+create("TextLabel", {
+    Parent = wsRow,
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(2, 0),
+    Size = UDim2.new(0.6, 0, 0, 18),
+    Text = "WALKSPEED",
+    Font = Enum.Font.GothamBold,
+    TextSize = 11,
+    TextColor3 = C.muted,
+    TextXAlignment = Enum.TextXAlignment.Left,
+})
+local wsValue = create("TextLabel", {
+    Parent = wsRow,
+    BackgroundTransparency = 1,
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, -2, 0, 0),
+    Size = UDim2.fromOffset(90, 18),
+    Text = tostring(state.walkspeed),
+    Font = Enum.Font.GothamBold,
+    TextSize = 11,
+    TextColor3 = C.text,
+    TextXAlignment = Enum.TextXAlignment.Right,
+})
+local wsSlider = create("TextButton", {
+    Parent = wsRow,
+    Position = UDim2.fromOffset(0, 24),
+    Size = UDim2.new(1, 0, 0, 22),
+    BackgroundTransparency = 1,
+    AutoButtonColor = false,
+    Text = "",
+})
+local wsRail = create("Frame", {
+    Parent = wsSlider,
+    AnchorPoint = Vector2.new(0, 0.5),
+    Position = UDim2.new(0, 0, 0.5, 0),
+    Size = UDim2.new(1, 0, 0, 6),
+    BackgroundColor3 = Color3.fromRGB(42, 42, 48),
+    BorderSizePixel = 0,
+})
+create("UICorner", { Parent = wsRail, CornerRadius = UDim.new(1, 0) })
+local wsFill = create("Frame", {
+    Parent = wsRail,
+    Size = UDim2.new(0, 0, 1, 0),
+    BackgroundColor3 = C.on,
+    BorderSizePixel = 0,
+})
+create("UICorner", { Parent = wsFill, CornerRadius = UDim.new(1, 0) })
+local wsKnob = create("Frame", {
+    Parent = wsSlider,
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.new(0, 0, 0.5, 0),
+    Size = UDim2.fromOffset(14, 14),
+    BackgroundColor3 = C.text,
+    BorderSizePixel = 0,
+    ZIndex = 3,
+})
+create("UICorner", { Parent = wsKnob, CornerRadius = UDim.new(1, 0) })
+
+local function applyWalkSpeed()
+    local char = LP.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        hum.WalkSpeed = state.walkspeed
+    end
+end
+
+local function renderWalkSpeed()
+    local alpha = (state.walkspeed - WS_MIN) / (WS_MAX - WS_MIN)
+    wsFill.Size = UDim2.new(alpha, 0, 1, 0)
+    wsKnob.Position = UDim2.new(alpha, 0, 0.5, 0)
+    wsValue.Text = string.format("%d", state.walkspeed)
+end
+renderWalkSpeed()
+
+local wsSliding = false
+
+local function setWalkFromScreenX(x)
+    local absX = wsSlider.AbsolutePosition.X
+    local absW = wsSlider.AbsoluteSize.X
+    if absW <= 0 then return end
+    local alpha = math.clamp((x - absX) / absW, 0, 1)
+    state.walkspeed = math.floor(WS_MIN + alpha * (WS_MAX - WS_MIN) + 0.5)
+    walkSpeedTouched = true
+    renderWalkSpeed()
+    applyWalkSpeed()
+end
+
+wsSlider.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        wsSliding = true
+        setWalkFromScreenX(input.Position.X)
+    end
+end)
+
+track(UserInputService.InputChanged:Connect(function(input)
+    if wsSliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        setWalkFromScreenX(input.Position.X)
+    end
+end))
+
+track(UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        wsSliding = false
+    end
+end))
+
+track(LP.CharacterAdded:Connect(function(char)
+    if not walkSpeedTouched then return end
+    local hum = char:WaitForChild("Humanoid", 10)
+    if hum and walkSpeedTouched then
+        hum.WalkSpeed = state.walkspeed
+    end
+end))
+
+-- ===== FOV slider =====
+local fovRow = create("Frame", {
+    Parent = content,
+    LayoutOrder = 8,
+    Size = UDim2.new(1, 0, 0, 46),
+    BackgroundTransparency = 1,
+})
+create("TextLabel", {
+    Parent = fovRow,
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(2, 0),
+    Size = UDim2.new(0.6, 0, 0, 18),
+    Text = "FOV RADIUS",
+    Font = Enum.Font.GothamBold,
+    TextSize = 11,
+    TextColor3 = C.muted,
+    TextXAlignment = Enum.TextXAlignment.Left,
+})
+local fovValue = create("TextLabel", {
+    Parent = fovRow,
+    BackgroundTransparency = 1,
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, -2, 0, 0),
+    Size = UDim2.fromOffset(90, 18),
+    Text = tostring(state.fov) .. " px",
+    Font = Enum.Font.GothamBold,
+    TextSize = 11,
+    TextColor3 = C.text,
+    TextXAlignment = Enum.TextXAlignment.Right,
+})
+local slider = create("TextButton", {
+    Parent = fovRow,
+    Position = UDim2.fromOffset(0, 24),
+    Size = UDim2.new(1, 0, 0, 22),
+    BackgroundTransparency = 1,
+    AutoButtonColor = false,
+    Text = "",
+})
+local rail = create("Frame", {
+    Parent = slider,
+    AnchorPoint = Vector2.new(0, 0.5),
+    Position = UDim2.new(0, 0, 0.5, 0),
+    Size = UDim2.new(1, 0, 0, 6),
+    BackgroundColor3 = Color3.fromRGB(42, 42, 48),
+    BorderSizePixel = 0,
+})
+create("UICorner", { Parent = rail, CornerRadius = UDim.new(1, 0) })
+local railFill = create("Frame", {
+    Parent = rail,
+    Size = UDim2.new(0, 0, 1, 0),
+    BackgroundColor3 = C.on,
+    BorderSizePixel = 0,
+})
+create("UICorner", { Parent = railFill, CornerRadius = UDim.new(1, 0) })
+local knob = create("Frame", {
+    Parent = slider,
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.new(0, 0, 0.5, 0),
+    Size = UDim2.fromOffset(14, 14),
+    BackgroundColor3 = C.text,
+    BorderSizePixel = 0,
+    ZIndex = 3,
+})
+create("UICorner", { Parent = knob, CornerRadius = UDim.new(1, 0) })
+
+local function applyFov()
+    local alpha = (state.fov - FOV_MIN) / (FOV_MAX - FOV_MIN)
+    railFill.Size = UDim2.new(alpha, 0, 1, 0)
+    knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+    fovValue.Text = string.format("%d px", state.fov)
+    local size = state.fov * 2
+    circle.Size = UDim2.fromOffset(size, size)
+end
+applyFov()
+
+local sliding = false
+
+local function setFovFromScreenX(x)
+    local absX = slider.AbsolutePosition.X
+    local absW = slider.AbsoluteSize.X
+    if absW <= 0 then return end
+    local alpha = math.clamp((x - absX) / absW, 0, 1)
+    state.fov = math.floor(FOV_MIN + alpha * (FOV_MAX - FOV_MIN) + 0.5)
+    applyFov()
+end
+
+slider.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        sliding = true
+        setFovFromScreenX(input.Position.X)
+    end
+end)
+
+track(UserInputService.InputChanged:Connect(function(input)
+    if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        setFovFromScreenX(input.Position.X)
+    end
+end))
+
+track(UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        sliding = false
+    end
+end))
+
+create("TextLabel", {
+    Parent = content,
+    LayoutOrder = 9,
+    Size = UDim2.new(1, 0, 0, 16),
+    BackgroundTransparency = 1,
+    Text = "MADE BY HACKING EVERYTHING",
+    Font = Enum.Font.Gotham,
+    TextSize = 10,
+    TextColor3 = C.muted,
+    TextXAlignment = Enum.TextXAlignment.Center,
+})
+
+-- ===== cleanup =====
+local function cleanup()
+    if genv.__benchCleanup == cleanup then
+        genv.__benchCleanup = nil
+    end
+    pcall(function()
+        setNoclip(false)
+    end)
+    pcall(function()
+        setInvisible(false)
+    end)
+    for _, c in ipairs(conns) do
+        pcall(function()
+            c:Disconnect()
+        end)
+    end
+    table.clear(conns)
+    clearEsp()
+    state.silent = false
+    pcall(uninstallSilentHooks)
+    pcall(function()
+        RunService:UnbindFromRenderStep(AIM_STEP)
+    end)
+    pcall(function()
+        RunService:UnbindFromRenderStep(ESP_STEP)
+    end)
+    if gui then
+        pcall(function()
+            gui:Destroy()
+        end)
+    end
+end
+
+track(Players.PlayerRemoving:Connect(function(plr)
+    destroyEspEntry(plr)
+end))
+
+RunService:BindToRenderStep(ESP_STEP, Enum.RenderPriority.Last.Value - 1, espStep)
+RunService:BindToRenderStep(AIM_STEP, Enum.RenderPriority.Last.Value, aimStep)
+genv.__benchCleanup = cleanup
