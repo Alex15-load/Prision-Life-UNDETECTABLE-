@@ -1,6 +1,3 @@
--- Made By Hacking Everything
--- bench: noclip + sticky aimbot + silent aim + ESP UI (executor client script)
-
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
